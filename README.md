@@ -6,3 +6,7 @@ Runs inside a web browser.
 - Made with HTML/CSS/JS/SVG
 - Right-click on the image and download as png
 - SVG export downloads
+
+<picture>
+ <img alt="Screenshot" src="https://github.com/polomattsson/dragon-script/blob/24e5de39942bc4aea7285d00625d7608b39af36f/screenshot.png">
+</picture>
