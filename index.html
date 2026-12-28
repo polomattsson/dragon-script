@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Dragon Script</title>
+  <style>
+body{display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:100vh;margin:0;background-color:#000;font-family:system-ui,-apple-system,sans-serif}
+canvas{border:0 solid #222;background-color:none}
+.controls{margin-top:40px;display:flex;flex-direction:column;gap:10px}
+.control-row{display:flex;align-items:center;gap:12px}
+.dimension-control{display:flex;align-items:center;gap:6px;color:#888;font-size:14px}
+input:active,input:focus,select:active,select:focus{outline:none}
+.dimension-control input:active,.dimension-control input:focus{width:100%}
+.dimension-control input{box-sizing:border-box;border:0 solid #555;background-color:#2b2b2b;color:gray;font:inherit}
+.dimension-control select{box-sizing:border-box;border:0 solid #555;background-color:#2b2b2b;color:gray;font:inherit}
+.dimension-control .color-input{box-sizing:border-box;border:0 solid #555;background-color:#2b2b2b;color:gray;font:inherit}
+.dimension-control input:active,.dimension-control input:focus{border:0 solid #555}
+button{font-size:14px;font-weight:600;border:none;cursor:pointer;background-color:#2b2b2b;color:gray}
+button:hover{background-color:#3d3d3d}
+.hint{margin-bottom:10px;font-size:12px;color:#888}
+code{background:#111;padding:2px 6px;border-radius:4px}
+  </style>
+</head>
+<body>
+
+<canvas id="pathCanvas"></canvas>
+
+<div class="controls">
+  <div class="control-row">
+    <label class="dimension-control">
+      Width
+      <input id="canvasWidth" type="number" min="1" step="1" value="600" required>
+    </label>
+
+    <label class="dimension-control">
+      Height
+      <input id="canvasHeight" type="number" min="1" step="1" value="40" required>
+    </label>
+  
+    <button id="swapDimensionsBtn" type="button" aria-label="Swap width and height" title="Swap width and height">Swap</button>
+
+  </div>
+
+  <div class="control-row">
+    <label class="dimension-control">
+      Stroke
+      <input id="lineWidth" type="number" min="0.1" step="0.1" value="2" required>
+    </label>
+    <label class="dimension-control">
+      Preset
+      <select id="templateSelect">
+        <option value="script-one">Script One</option>
+        <option value="script-two">Script two</option>
+        <option value="script-three">Script three</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="control-row">
+    <label class="dimension-control">
+      Colors
+      <input id="canvasColors" class="color-input" type="text" value="red" placeholder="red, blue, #ff00aa" required>
+    </label>
+  </div>
+
+    <div class="control-row">
+        <span class="hint">Try typing names like <code>teal, navy, gold</code> or hex codes.</span>
+    </div>
+      <div class="control-row">
+    <button id="regenBtn">Regenerate</button>
+    <button id="exportBtn" class="primary">Download SVG</button>
+      </div>
+</div>
+
+<script>
+  const canvas = document.getElementById('pathCanvas');
+  const ctx = canvas.getContext('2d');
+  const widthInput = document.getElementById('canvasWidth');
+  const heightInput = document.getElementById('canvasHeight');
+  const lineWidthInput = document.getElementById('lineWidth');
+  const colorsInput = document.getElementById('canvasColors');
+  const templateSelect = document.getElementById('templateSelect');
+  let currentPaths = [];
+  /**
+   * Draws packed paths constrained to 90° and 45° angles inside a rectangle.
+   *
+   * @param {CanvasRenderingContext2D} ctx - Canvas 2D context
+   * @param {Object} rect - Bounding box { x, y, width, height }
+   * @param {number} gridSize - Grid cell size in pixels
+   * @param {number} strokeRatio - Ratio of stroke width to gridSize (0.1 to 0.9)
+   * @param {number} minLen - Minimum segments per path
+   * @param {number} maxLen - Maximum segments per path
+   * @param {string[]} colors - Colors to randomly assign to paths
+   * @param {number} lineWidth - Path stroke width in pixels
+   */
+  function drawPackedPaths(ctx, rect, gridSize = 20, strokeRatio = 0.2, minLen = 3, maxLen = 25, colors = ['#222'], lineWidth = 12) {
+    const cols = Math.floor(rect.width / gridSize);
+    const rows = Math.floor(rect.height / gridSize);
+
+    // Track visited grid vertices
+    const visited = Array.from({ length: cols }, () => Array(rows).fill(false));
+    
+    // Track diagonal crossings (between cell (x,y) and (x+1,y+1)) to prevent X-intersections
+    const diagCrossed = Array.from({ length: cols }, () => Array(rows).fill(false));
+
+    // All 8 possible directions (dx, dy) for 90° and 45° movements
+    const directions = [
+      { dx: 1, dy: 0 },  { dx: -1, dy: 0 }, // Horizontal (90°)
+      { dx: 0, dy: 1 },  { dx: 0, dy: -1 }, // Vertical (90°)
+      { dx: 1, dy: 1 },  { dx: -1, dy: -1 },// Diagonal \ (45°)
+      { dx: 1, dy: -1 }, { dx: -1, dy: 1 }  // Diagonal / (45°)
+    ];
+
+    // Configure stroke to match grid proportions neatly
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Build and shuffle all starting grid points for even, organic packing
+    const startCandidates = [];
+    for (let x = 0; x < cols; x++) {
+      for (let y = 0; y < rows; y++) {
+        startCandidates.push({ x, y });
+      }
+    }
+    shuffle(startCandidates);
+
+    // Helper: Check if a step from (x1, y1) to (x2, y2) is valid and collision-free
+    function canMove(x1, y1, x2, y2) {
+      if (x2 < 0 || x2 >= cols || y2 < 0 || y2 >= rows) return false;
+      if (visited[x2][y2]) return false;
+
+      // If moving diagonally, ensure we don't cross an existing diagonal in the same grid square
+      if (x1 !== x2 && y1 !== y2) {
+        const cellX = Math.min(x1, x2);
+        const cellY = Math.min(y1, y2);
+        if (diagCrossed[cellX][cellY]) return false;
+      }
+      return true;
+    }
+
+    // Attempt to grow a path from every unvisited grid point
+    for (const start of startCandidates) {
+      if (visited[start.x][start.y]) continue;
+
+      const targetLength = Math.floor(Math.random() * (maxLen - minLen + 1)) + minLen;
+      const path = [{ x: start.x, y: start.y }];
+      visited[start.x][start.y] = true;
+
+      let currX = start.x;
+      let currY = start.y;
+      let prevDir = null;
+
+      for (let step = 0; step < targetLength; step++) {
+        // Filter valid neighbor moves
+        const validMoves = directions.filter(d => canMove(currX, currY, currX + d.dx, currY + d.dy));
+        if (validMoves.length === 0) break;
+
+        // Slight momentum bias: prefer continuing straight or making gentle 45° turns over sharp 135° zig-zags
+        let chosenDir;
+        if (prevDir && Math.random() < 0.55) {
+          const smoothMoves = validMoves.filter(d => (d.dx * prevDir.dx + d.dy * prevDir.dy) > 0);
+          chosenDir = smoothMoves.length > 0 
+            ? smoothMoves[Math.floor(Math.random() * smoothMoves.length)]
+            : validMoves[Math.floor(Math.random() * validMoves.length)];
+        } else {
+          chosenDir = validMoves[Math.floor(Math.random() * validMoves.length)];
+        }
+
+        const nextX = currX + chosenDir.dx;
+        const nextY = currY + chosenDir.dy;
+
+        // Mark diagonal square as occupied if moving at 45°
+        if (chosenDir.dx !== 0 && chosenDir.dy !== 0) {
+          diagCrossed[Math.min(currX, nextX)][Math.min(currY, nextY)] = true;
+        }
+
+        visited[nextX][nextY] = true;
+        path.push({ x: nextX, y: nextY });
+
+        currX = nextX;
+        currY = nextY;
+        prevDir = chosenDir;
+      }
+
+      // Render the completed path (including 1-node dots for isolated gaps)
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      const offsetX = rect.x + gridSize / 2;
+      const offsetY = rect.y + gridSize / 2;
+      const points = path.map(point => ({
+        x: offsetX + point.x * gridSize,
+        y: offsetY + point.y * gridSize
+      }));
+      currentPaths.push({ points, color });
+
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.moveTo(points[0].x, points[0].y);
+
+      if (path.length === 1) {
+        // Draw a tiny zero-length segment so lineCap='round' renders a neat dot
+        ctx.lineTo(points[0].x + 0.01, points[0].y);
+      } else {
+        for (let i = 1; i < points.length; i++) {
+          ctx.lineTo(points[i].x, points[i].y);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Fisher-Yates shuffle
+  function shuffle(array) {
+    for (let i = array.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [array[i], array[j]] = [array[j], array[i]];
+    }
+  }
+
+  function parseColors(value) {
+    const colors = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] === '(') depth++;
+      else if (value[i] === ')') depth = Math.max(0, depth - 1);
+      else if (value[i] === ',' && depth === 0) {
+        colors.push(value.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    colors.push(value.slice(start).trim());
+    return colors.filter(Boolean);
+  }
+
+  function regenerate() {
+    if (!lineWidthInput.reportValidity()) return;
+
+    const colors = parseColors(colorsInput.value);
+    colorsInput.setCustomValidity('');
+    if (colors.length === 0) {
+      colorsInput.setCustomValidity('Enter at least one color.');
+    } else {
+      const invalidColor = colors.find(color => !CSS.supports('color', color));
+      if (invalidColor) {
+        colorsInput.setCustomValidity(`"${invalidColor}" is not a valid CSS color.`);
+      }
+    }
+    if (!colorsInput.reportValidity()) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    currentPaths = [];
+    drawPackedPaths(ctx, { x: 0, y: 0, width: canvas.width, height: canvas.height }, 20, 0.55, 3, 30, colors, lineWidthInput.valueAsNumber);
+  }
+
+  function escapeXml(value) {
+    return value.replace(/[&<>"']/g, character => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&apos;'
+    })[character]);
+  }
+
+  function exportSvg() {
+    if (!widthInput.reportValidity() || !heightInput.reportValidity() ||
+        !lineWidthInput.reportValidity() || !colorsInput.reportValidity()) return;
+
+    const paths = currentPaths.map(({ points, color }) => {
+      let pathData = `M ${points[0].x} ${points[0].y}`;
+      if (points.length === 1) {
+        pathData += ` L ${points[0].x + 0.01} ${points[0].y}`;
+      } else {
+        pathData += points.slice(1).map(point => ` L ${point.x} ${point.y}`).join('');
+      }
+      return `<path d="${pathData}" fill="none" stroke="${escapeXml(color)}" stroke-width="${lineWidthInput.valueAsNumber}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join('\n');
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}" viewBox="0 0 ${canvas.width} ${canvas.height}">\n<rect width="${canvas.width}" height="${canvas.height}" fill="#000"/>\n${paths}\n</svg>`;
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'packed-grid-paths.svg';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  function updateCanvasSize() {
+    if (!widthInput.reportValidity() || !heightInput.reportValidity()) return;
+
+    canvas.width = widthInput.valueAsNumber;
+    canvas.height = heightInput.valueAsNumber;
+    regenerate();
+  }
+
+  widthInput.addEventListener('change', updateCanvasSize);
+  heightInput.addEventListener('change', updateCanvasSize);
+  document.getElementById('swapDimensionsBtn').addEventListener('click', () => {
+    [widthInput.value, heightInput.value] = [heightInput.value, widthInput.value];
+    updateCanvasSize();
+  });
+  lineWidthInput.addEventListener('change', regenerate);
+  colorsInput.addEventListener('change', regenerate);
+  templateSelect.addEventListener('change', () => {
+    if (templateSelect.value === 'script-one') {
+      colorsInput.value = 'red';
+    } else if (templateSelect.value === 'script-two') {
+      colorsInput.value = '#7c8e64, #dddb38, #5e7a67, #218228';
+    } else if (templateSelect.value === 'script-three') {
+      colorsInput.value = 'DeepPink, DodgerBlue';
+    }
+    regenerate();
+  });
+  document.getElementById('regenBtn').addEventListener('click', regenerate);
+  document.getElementById('exportBtn').addEventListener('click', exportSvg);
+  // Optional: Click canvas to regenerate
+  updateCanvasSize();
+</script>
+
+</body>
+</html>
